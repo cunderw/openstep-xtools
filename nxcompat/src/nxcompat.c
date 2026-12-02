@@ -109,16 +109,7 @@ int nx_printf(const char *fmt, ...)
     return r;
 }
 
-/* ---- memory helpers that clang calls on Darwin targets ---- */
-
-void __bzero(void *p, size_t n) { memset(p, 0, n); }
-
-void memset_pattern16(void *dst, const void *pat, size_t n)
-{
-    unsigned char *d = dst;
-    while (n >= 16) { memcpy(d, pat, 16); d += 16; n -= 16; }
-    memcpy(d, pat, n);
-}
+/* The memory helpers that clang calls on Darwin targets (__bzero, memset_pattern16) are in nxrt.c. */
 
 /* ---- time ---- */
 

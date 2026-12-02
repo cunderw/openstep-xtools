@@ -1,13 +1,16 @@
 #!/bin/sh
 # nxcc: clang front end that emits i386 assembly for OPENSTEP 4.2 (assemble and link in the guest).
 # NXSYSROOT: directory made by fetch-sysroot.sh (default: <repo>/sysroot).
+# NXCC_NOCOMPAT=1: leave out nxcompat/include (only the guest headers, as the guest cc sees them).
 top="$(cd "$(dirname "$0")/.." && pwd)"
 H="${NXSYSROOT:-$top/sysroot}/NextDeveloper/Headers"
 R="$(clang -print-resource-dir)/include"
+compat="-isystem $top/nxcompat/include"
+[ "${NXCC_NOCOMPAT:-0}" = 1 ] && compat=""
 exec clang -target i386-apple-darwin8 -march=pentium -mno-sse -mno-mmx -mno-sse2 \
   -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-exceptions \
   -fno-builtin-snprintf -fno-builtin-vsnprintf \
-  -nostdinc -isystem "$top/nxcompat/include" -isystem "$R" -isystem "$H/ansi" -isystem "$H/bsd" -isystem "$H" \
+  -nostdinc $compat -isystem "$R" -isystem "$H/ansi" -isystem "$H/bsd" -isystem "$H" \
   -U__APPLE__ -U__APPLE_CC__ -Di386 -DNeXT -Dunix -D__NeXT__ -D__unix__ -D__MACH__ -D__LITTLE_ENDIAN__ \
   '-D__ARCHITECTURE__="i386"' -D__NeXT -D__unix -D_NEXT_SOURCE -D_POSIX_SOURCE -DNS_TARGET=41 -D__DYNAMIC__ \
   -w "$@"

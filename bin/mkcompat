@@ -11,6 +11,7 @@ cc1() { # tool src
   python3 "$here/nxfix.py" "$out/$b.clang.s" "$out/nxc_$b.s"; rm "$out/$b.clang.s"
 }
 cc1 nxcc-nobuiltin "$top/nxcompat/src/nxcompat.c"
+cc1 nxcc-nobuiltin "$top/nxcompat/src/nxrt.c"
 for f in acos asin atan atan2 ceil cos exp exp_data floor log log_data pow pow_data sin tan \
   acosh asinh atanh cbrt cosh expm1 hypot log10 log1p log2 log2_data sinh tanh trunc round \
   scalbn exp2 fma fmin fmax lround llround lrint llrint rint nearbyint remquo nextafter \
