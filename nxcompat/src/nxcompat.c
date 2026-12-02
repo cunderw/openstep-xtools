@@ -237,6 +237,16 @@ long sysconf(int name)
     }
 }
 
+/* POSIX remove(): rmdir() for a directory, unlink() for anything else.
+   OPENSTEP libc remove() only unlinks, so fs.rmdirSync failed with EPERM. */
+int nx_remove(const char *path)
+{
+    struct stat st;
+    if (lstat(path, &st) == 0 && S_ISDIR(st.st_mode))
+        return rmdir(path);
+    return unlink(path);
+}
+
 int tcgetattr(int fd, struct termios *t)
 {
     return ioctl(fd, TIOCGETA, t);

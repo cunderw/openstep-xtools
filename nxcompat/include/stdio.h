@@ -20,4 +20,7 @@ int nx_vfprintf(FILE *, const char *, va_list);
 #define vprintf nx_vprintf
 #define fprintf nx_fprintf
 #define vfprintf nx_vfprintf
+/* OPENSTEP remove() is unlink() only and fails on a directory. nx_remove() follows POSIX. */
+int nx_remove(const char *);
+#define remove nx_remove
 #endif
