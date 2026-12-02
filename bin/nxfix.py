@@ -121,6 +121,11 @@ def main(src, dst):
             sym, size, al = m.group(3).strip(), m.group(4), m.group(5) or "0"
             out += ["\t.data", f"\t.align {al}", f"{sym}:", f"\t.space {size}"]
             continue
+        # Common symbols (-fcommon): the old assembler takes no alignment operand.
+        m = re.match(r"^(\s*)\.comm\s+([^,\s]+)\s*,\s*(\d+)\s*,\s*\d+\s*$", l)
+        if m:
+            out.append(f"\t.comm {m.group(2)},{m.group(3)}")
+            continue
         m = re.match(r"^(\s*)\.quad\s+(.+)$", l)
         if m:
             v = m.group(2).strip()
