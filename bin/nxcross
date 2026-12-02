@@ -103,8 +103,6 @@ def cmd_pull(args):
     # Everything in the tree now is already in the guest. ship sends only newer files.
     stamp = os.path.join(tree, STATE, "shipped")
     open(stamp, "w").close()
-    t = time.time() + 1
-    os.utime(stamp, (t, t))
     print(f"nxcross: {tree} <- guest {gdir}")
 
 
@@ -184,6 +182,8 @@ def cmd_ship(args):
             q = f"{STATE}/rt/{rt}"
             f.write(f"{q[:-2]}.o {q}\n")
     print(f"nxcross: ship {len(asm)} objects, {len(other)} other files")
+    for p in other[:40]:
+        print(f"  {p}")
     tar = os.path.abspath(os.path.join(STATE, "ship.tar"))
     if os.path.exists(tar):
         os.remove(tar)
@@ -197,10 +197,14 @@ def cmd_ship(args):
 rm -rf .nxcross/rt
 tar xf .nxcross-ship.tar && rm -f .nxcross-ship.tar || {{ echo NXCROSS-TARFAIL; exit 1; }}
 chmod +x .nxcross/cc
+rm -f .nxcross/as.log
 while read o s; do
-  as -arch i386 -o $o $s || echo NXCROSS-ASFAIL $s
-  rm -f $s
+  rm -f $o
+  if as -arch i386 -o $o $s 2>>.nxcross/as.log; then rm -f $s; else echo "failed: $s" >> .nxcross/as.log; fi
 done < .nxcross/asm.list
+if [ -s .nxcross/as.log ]; then
+  echo NXCROSS-ASFAIL; head -40 .nxcross/as.log; echo {END}; exit 1
+fi
 echo NXCROSS-ASSEMBLED `wc -l < .nxcross/asm.list`
 gnumake CC={gdir}/.nxcross/cc {mk} > .nxcross/make.log 2>&1
 echo NXCROSS-MAKE-STATUS $?
@@ -212,7 +216,7 @@ echo {END}"""
     print(f"nxcross: guest step {time.time() - t0:.0f} s")
     if END not in out or "NXCROSS-ASFAIL" in out or "NXCROSS-TARFAIL" in out \
             or "NXCROSS-MAKE-STATUS 0" not in out:
-        die(f"guest step failed; the full log is {gdir}/.nxcross/make.log")
+        die(f"guest step failed; the logs are {gdir}/.nxcross/as.log and make.log")
     os.utime(stamp, (started, started))
 
 

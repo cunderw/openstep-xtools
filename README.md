@@ -116,12 +116,16 @@ Use a build VM, not your own VM. Set `OPENSTEP_VM` to its name, and `NXGUEST` to
 3. Run the tests in the guest. Set `CC` to the guard, so that a test cannot compile with the guest `cc`:
 
    ```sh
-   cd /me/xb/gawk-3.1.8 && gnumake -k check CC=/me/xb/gawk-3.1.8/.nxcross/cc
+   cd /me/xb/gawk-3.1.8/test && gnumake -k check CC=/me/xb/gawk-3.1.8/.nxcross/cc
    ```
+
+   A long test run needs the cron runner (see the guest README). In gawk, `noloop1` does not stop in the
+   emulated guest; the pilot used a watchdog that stops a test after 90 s of CPU time.
 
 After a change on the Mac, run `nxcross make` and `nxcross ship` again. `ship` sends only the files that changed after the last ship.
 Give `ship` make arguments to pass them to the guest `gnumake`, for example `nxcross ship install DESTDIR=/tmp/root`.
-The full guest make log is `.nxcross/make.log` in the guest tree.
+The guest logs are `.nxcross/as.log` (assembler) and `.nxcross/make.log` in the guest tree.
+`ship` stops before the make if the assembler writes any message. It lists the other files that it sends.
 
 ### Compiler settings
 
@@ -146,6 +150,7 @@ results do not conflict with `nxcompat`. The gawk pilot did not use this mode.
 | Step | Native (guest gcc 2.7.2) | Cross (`nxcross`) |
 |---|---|---|
 | `configure` in the guest | 29 s | 29 s (the same step) |
+| Copy the tree to the Mac | none | 11.7 s (`nxcross pull`, one time) |
 | Compile and link | 14 s (`gnumake`) | 7.6 s: Mac `make -j8` 1.0 s, `ship` 6.6 s (guest step 3 s) |
 | `gnumake -k check` | about 270 tests, 12 fail | the same 12 tests fail |
 
@@ -153,8 +158,13 @@ The 12 failures are the same in the two builds, and their outputs are byte-ident
 The two check logs are the same, except for numbers. The openstep-pkg test of gawk passes.
 `noloop1` runs for more than 90 s in the emulated guest; a watchdog stopped it in the two runs.
 
-For a small C89 package, the speed gain is small: gcc 2.7.2 is fast. The gain is larger for big packages.
+A first cross build of gawk takes about 19 s (pull, make and ship). The native build takes 14 s.
+Only a rebuild after a change is faster (about 8 s). gcc 2.7.2 is fast for small C89 packages.
+A larger package can gain more, but the pilot did not measure one.
 The main gain is that clang can compile C99 and newer code, which the guest `cc` cannot.
+
+A second test (a library made with `ar` and a program that links it) gave the same output as the native build.
+It checks `long double` (12 bytes), a struct with a `long double` member, `wchar_t` (2 bytes) and `wcstombs`.
 
 ### Limits
 
@@ -165,9 +175,12 @@ The main gain is that clang can compile C99 and newer code, which the guest `cc`
 - `ar t` and `ar x` do not work on the Mac (`nxar` writes placeholders).
 - Function return values of more than 8 bytes: gcc 2.7.2 on NeXT passes the hidden result pointer in `%ebx`.
   clang passes it on the stack. clang code that calls such a function in a guest library gets a wrong result or a crash.
-  The C library has no such function (`div` and `ldiv` return 8 bytes and work). Objective-C methods that return
+  A search of the `ansi/` and `bsd/` headers found no such function (`div` and `ldiv` return 8 bytes and work). Objective-C methods that return
   a struct (for example `NSRect`) have this problem.
 - One `ship` must finish in `GUEST_TIMEOUT` (at most 3600 s). For a longer guest step, use the cron runner.
+- libtool packages are not tested. libtool keeps its own `ar` and compiler settings from configure.
+- `NXCROSS_COMPAT=1` and the dependency options (`-MD`, `-MF`) are not tested with a package.
+- The guest `printf` does not know `%Lf`.
 - The guest `tar` (in `pull`) can fail on path names of about 100 bytes or more. Keep the tree path short.
 
 ## Assembler differences
