@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""nxcc-driver: a cc-compatible compiler driver for make on the Mac (cross builds for OPENSTEP 4.2).
+
+Use it as CC in a package tree that `configure` prepared in the guest (see `nxcross`).
+
+- `-c` (and `-S`): compiles each C file with nxcc and nxfix.py. The "object" file holds the
+  converted OPENSTEP assembly, with MARKER as its first line. `nxcross ship` assembles it in the guest.
+- A link (no `-c`, `-S`, `-E`, `-M`): compiles the C sources in it (as `-c` does), then writes a
+  stub script to the output. The guest make does the real link.
+- `-E`, `-M`, `-MM`, `--version`, `-v`: passes the command to nxcc without change.
+
+Settings:
+  NXCROSS_COMPAT=1  compile with nxcompat/include (C99 printf family and other additions).
+                    The default uses only the guest headers, as the guest cc did in configure.
+  NXCROSS_CFLAGS    more flags for each compile (after the package flags).
+  NXCROSS_VERBOSE=1 prints each clang command.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NXCC = os.path.join(HERE, "nxcc")
+NXFIX = os.path.join(HERE, "nxfix.py")
+MARKER = "# nxcc-driver asm"
+STUB_MARKER = "# nxcc-driver link stub"
+
+# Old C code: keep the gcc 2.7.2 rules that newer clang made errors. -fcommon: gcc 2.7.2
+# merges tentative definitions; clang's default (-fno-common) gives duplicate symbols.
+# -mlong-double-80: gcc 2.7.2 long double has 12 bytes; clang's Darwin default has 16.
+# -fshort-wchar: NeXT wchar_t is unsigned short; clang's L"..." strings have 4-byte characters.
+EXTRA = ["-fcommon", "-mlong-double-80", "-fshort-wchar",
+         "-Wno-error=implicit-function-declaration", "-Wno-error=implicit-int",
+         "-Wno-error=int-conversion", "-Wno-error=incompatible-pointer-types",
+         "-Wno-error=incompatible-function-pointer-types", "-Wno-error=return-type"]
+# Without nxcompat: the predefined macros of the guest cc (cc -v -E), so that the package sees
+# the same headers as in configure. nxcc defines _POSIX_SOURCE, and then the NeXT headers
+# define ssize_t and pid_t, which config.h also defines. __GNUC__ 2.7: packages choose
+# headers by compiler version (gawk includes <libc.h> for a gcc older than 2.7).
+GUEST_DEFS = ["-U_POSIX_SOURCE", "-U__GNUC__", "-D__GNUC__=2", "-U__GNUC_MINOR__",
+              "-D__GNUC_MINOR__=7", "-D__GNU__", "-D__i386", "-DNX_COMPILER_RELEASE_3_0=300",
+              "-DNX_COMPILER_RELEASE_3_1=310", "-DNX_COMPILER_RELEASE_3_2=320",
+              "-DNX_COMPILER_RELEASE_3_3=330", "-DNX_CURRENT_COMPILER_RELEASE=410",
+              "-DNS_TARGET_MAJOR=4", "-DNS_TARGET_MINOR=1"]
+SRC_EXT = (".c", ".i")
+# Options that take the next argument as their value.
+WITH_ARG = {"-o", "-I", "-D", "-U", "-include", "-imacros", "-isystem", "-idirafter", "-iquote",
+            "-MF", "-MT", "-MQ", "-x", "-arch", "-L", "-l", "-u", "-Xlinker", "-framework"}
+LINK_ONLY = ("-l", "-L", "-Wl,", "-framework", "-u", "-Xlinker")
+
+
+def die(msg):
+    sys.stderr.write(f"nxcc-driver: {msg}\n")
+    sys.exit(1)
+
+
+def run(cmd, env):
+    if os.environ.get("NXCROSS_VERBOSE") == "1":
+        sys.stderr.write("+ " + " ".join(cmd) + "\n")
+    r = subprocess.run(cmd, env=env)
+    if r.returncode:
+        sys.exit(r.returncode)
+
+
+def compat():
+    return os.environ.get("NXCROSS_COMPAT", "0") == "1"
+
+
+def nxcc_env():
+    env = dict(os.environ)
+    if not compat():
+        env["NXCC_NOCOMPAT"] = "1"
+    return env
+
+
+def base_flags():
+    return ([] if compat() else GUEST_DEFS) + EXTRA
+
+
+def compile_one(src, out, cflags, env):
+    """Compile SRC to OPENSTEP assembly in OUT, with MARKER as the first line."""
+    d = os.path.dirname(os.path.abspath(out))
+    fd, tmp = tempfile.mkstemp(suffix=".clang.s", dir=d)
+    os.close(fd)
+    fixed = tmp + ".fix"
+    try:
+        run([NXCC] + cflags + ["-S", src, "-o", tmp], env)
+        run([sys.executable, NXFIX, tmp, fixed], env)
+        with open(fixed) as f:
+            body = f.read()
+        with open(out + ".tmp", "w") as f:
+            f.write(MARKER + "\n" + body)
+        os.replace(out + ".tmp", out)
+    finally:
+        for p in (tmp, fixed):
+            if os.path.exists(p):
+                os.remove(p)
+
+
+def write_stub(out, cmd):
+    with open(out, "w") as f:
+        f.write("#!/bin/sh\n" + STUB_MARKER + "\n"
+                f"# {' '.join(cmd)}\n"
+                f"echo 'nxcc-driver: {os.path.basename(out)} is a placeholder; "
+                "nxcross ship links it in the guest' >&2\nexit 1\n")
+    os.chmod(out, 0o755)
+
+
+def main(argv):
+    if not argv:
+        die("no arguments")
+    env = nxcc_env()
+    mode = "link"
+    for a in argv:
+        if a in ("-E", "-M", "-MM", "--version", "-v", "-dumpversion", "-dumpmachine") \
+                or a.startswith("-print-"):
+            mode = "pass"
+            break
+        if a == "-c":
+            mode = "compile"
+        elif a == "-S" and mode != "compile":
+            mode = "asm"
+    if mode == "pass":
+        os.execve(NXCC, [NXCC] + base_flags() + argv, env)
+
+    out = None
+    srcs, cflags = [], []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "-o":
+            out = argv[i + 1]; i += 2; continue
+        if a in ("-c", "-S"):
+            i += 1; continue
+        if a.startswith("-g") or a in ("-pipe", "-s", "-static", "-shared", "-rdynamic"):
+            i += 1; continue
+        if a.startswith(LINK_ONLY):
+            i += 2 if a in WITH_ARG else 1; continue
+        if a in WITH_ARG:
+            cflags += [a, argv[i + 1]]; i += 2; continue
+        if a.startswith("-"):
+            cflags.append(a); i += 1; continue
+        if a.endswith(SRC_EXT):
+            srcs.append(a)
+        elif a.endswith((".s", ".S", ".cc", ".cpp", ".cxx", ".m")):
+            die(f"{a}: only C sources are supported")
+        i += 1
+    cflags = base_flags() + cflags + os.environ.get("NXCROSS_CFLAGS", "").split()
+
+    if mode in ("compile", "asm"):
+        if out and len(srcs) > 1:
+            die("-o with more than one source")
+        if not srcs:
+            die("no C source to compile")
+        for s in srcs:
+            o = out or os.path.splitext(os.path.basename(s))[0] + (".o" if mode == "compile" else ".s")
+            compile_one(s, o, cflags, env)
+        return
+
+    # Link: compile the C sources in the command, then write a stub for the output.
+    for s in srcs:
+        compile_one(s, os.path.splitext(os.path.basename(s))[0] + ".o", cflags, env)
+    write_stub(out or "a.out", argv)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

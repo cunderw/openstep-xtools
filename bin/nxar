@@ -1,0 +1,10 @@
+#!/bin/sh
+# nxar: ar for make on the Mac in a cross build (see nxcross). It writes a placeholder archive.
+# The guest make builds the real archive from the assembled objects.
+# Usage as ar: nxar OPERATIONS ARCHIVE [MEMBER...]
+op="$1"; shift
+case "$op" in
+  *[tpx]*) echo "nxar: operation '$op' is not supported in a cross build" >&2; exit 1 ;;
+esac
+[ -n "$1" ] || { echo "nxar: no archive" >&2; exit 1; }
+printf '!<nxar stub>\n# nxar %s %s\n' "$op" "$*" >| "$1"

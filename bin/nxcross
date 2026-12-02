@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""nxcross: cross builds of configure-and-make C packages for OPENSTEP 4.2.
+
+configure runs in the guest. make runs on the Mac with nxcc-driver (fast compiles with clang).
+The guest assembles the results and its own make links them.
+
+  nxcross pull GUESTDIR [MACDIR]   copy the configured tree GUESTDIR from the guest to MACDIR/<name>
+  nxcross make [MAKEARGS...]       run make on the Mac in the tree (current directory)
+  nxcross ship [GNUMAKEARGS...]    send new files to the guest, assemble them, run gnumake there
+
+Run `make` and `ship` in the top directory of the tree that `pull` made.
+Settings: NXGUEST (guest control script), OPENSTEP_VM (VM name for that script), GUEST_TIMEOUT
+(seconds for one guest command, default 3600), NXCROSS_COMPAT=1 (link nxcompat, see nxcc-driver),
+NXBUILD_DIR (default <repo>/build; NXCROSS_COMPAT=1 needs bin/mkcompat output there),
+MAKE (default make).
+"""
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOP = os.path.dirname(HERE)
+STATE = ".nxcross"
+ASM_MARKER = "# nxcc-driver asm"
+STUB_MARKERS = ("# nxcc-driver link stub", "!<nxar stub>")
+END = "NXCROSS-END"
+
+# The guest CC for the guest make. It links, and it refuses to compile: all compiles happen on the Mac.
+GUEST_CC = r"""#!/bin/sh
+# nxcross guest cc: links only. Compiles go through nxcc-driver on the Mac.
+rt=`ls @DIR@/.nxcross/rt/*.o`
+args=
+for a in "$@"; do
+  case "$a" in
+    -c|-S) echo "nxcross: the guest make tried to compile: $*" >&2; exit 1 ;;
+    -E|-M|-MM) exec /bin/cc "$@" ;;
+    *.c) o=`basename $a .c`.o
+         if [ ! -f "$o" ]; then echo "nxcross: no cross-built $o for $a" >&2; exit 1; fi
+         a=$o ;;
+  esac
+  args="$args $a"
+done
+exec /bin/cc $args $rt
+"""
+
+
+def die(msg):
+    sys.stderr.write(f"nxcross: {msg}\n")
+    sys.exit(1)
+
+
+def guest_cmd():
+    g = os.environ.get("NXGUEST")
+    if not g:
+        g = os.path.join(TOP, "..", "guest")
+        if not os.access(g, os.X_OK):
+            g = os.path.join(TOP, "..", "openstep-qemu-env", "guest")
+    return g
+
+
+def guest(*args, capture=True):
+    env = dict(os.environ)
+    env.setdefault("GUEST_TIMEOUT", "3600")
+    r = subprocess.run([guest_cmd()] + list(args), env=env, capture_output=capture, text=True)
+    return (r.stdout or "") + (r.stderr or "")
+
+
+def first_lines(path):
+    """The first two lines of PATH (a link stub has its marker in line 2, after #!)."""
+    try:
+        with open(path, "rb") as f:
+            return [f.readline(64).decode("latin-1").rstrip("\n") for _ in range(2)]
+    except OSError:
+        return ["", ""]
+
+
+def cmd_pull(args):
+    if not args:
+        die("usage: nxcross pull GUESTDIR [MACDIR]")
+    gdir = args[0].rstrip("/")
+    mdir = os.path.abspath(args[1] if len(args) > 1 else ".")
+    parent, name = os.path.dirname(gdir) or "/", os.path.basename(gdir)
+    tar = f"/tmp/nxcross-{name}.tar"
+    out = guest(f"cd {parent} && tar cf {tar} {name} && echo {END}")
+    if END not in out:
+        die(f"guest tar failed:\n{out}")
+    local = os.path.join(mdir, f".nxcross-{name}.tar")
+    os.makedirs(mdir, exist_ok=True)
+    out = guest("get", tar, local)
+    if not os.path.exists(local):
+        die(f"guest get failed:\n{out}")
+    guest(f"rm -f {tar}")
+    tree = os.path.join(mdir, name)
+    if os.path.exists(tree):
+        die(f"{tree} exists; remove it first")
+    subprocess.run(["tar", "xpf", local, "-C", mdir], check=True)
+    os.remove(local)
+    os.makedirs(os.path.join(tree, STATE), exist_ok=True)
+    with open(os.path.join(tree, STATE, "guestdir"), "w") as f:
+        f.write(gdir + "\n")
+    # Everything in the tree now is already in the guest. ship sends only newer files.
+    stamp = os.path.join(tree, STATE, "shipped")
+    open(stamp, "w").close()
+    t = time.time() + 1
+    os.utime(stamp, (t, t))
+    print(f"nxcross: {tree} <- guest {gdir}")
+
+
+def tree_state():
+    if not os.path.isdir(STATE) or not os.path.exists(os.path.join(STATE, "guestdir")):
+        die("run this in the top directory of a tree that 'nxcross pull' made")
+    with open(os.path.join(STATE, "guestdir")) as f:
+        return f.read().strip()
+
+
+def cmd_make(args):
+    tree_state()
+    make = os.environ.get("MAKE", "make")
+    cmd = [make, "SHELL=/bin/sh", f"CC={HERE}/nxcc-driver", f"CPP={HERE}/nxcc-driver -E",
+           f"AR={HERE}/nxar", "RANLIB=true"] + args
+    sys.exit(subprocess.run(cmd).returncode)
+
+
+def runtime_sources(stage_rt):
+    """Write the run-time assembly (nxrt, or all of nxcompat with NXCROSS_COMPAT=1) to stage_rt."""
+    os.makedirs(stage_rt, exist_ok=True)
+    if os.environ.get("NXCROSS_COMPAT") == "1":
+        d = os.path.join(os.environ.get("NXBUILD_DIR", os.path.join(TOP, "build")), "nxcompat")
+        files = [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith(".s")] \
+            if os.path.isdir(d) else []
+        if not files:
+            die(f"no nxcompat assembly in {d}; run bin/mkcompat")
+        for f in files:
+            shutil.copy(f, stage_rt)
+        return
+    tmp = os.path.join(stage_rt, "nxrt.clang.s")
+    subprocess.run([os.path.join(HERE, "nxcc-nobuiltin"), "-O2", "-S",
+                    os.path.join(TOP, "nxcompat", "src", "nxrt.c"), "-o", tmp],
+                   check=True, env=dict(os.environ, NXCC_NOCOMPAT="1"))
+    subprocess.run([sys.executable, os.path.join(HERE, "nxfix.py"), tmp,
+                    os.path.join(stage_rt, "nxrt.s")], check=True)
+    os.remove(tmp)
+
+
+def cmd_ship(args):
+    gdir = tree_state()
+    stamp = os.path.join(STATE, "shipped")
+    since = os.path.getmtime(stamp)
+    started = time.time()
+    stage = os.path.join(STATE, "stage")
+    shutil.rmtree(stage, ignore_errors=True)
+    os.makedirs(stage)
+    asm, other = [], []
+    for root, dirs, files in os.walk("."):
+        dirs[:] = [d for d in dirs if d != STATE]
+        for fn in files:
+            p = os.path.normpath(os.path.join(root, fn))
+            if os.path.getmtime(p) <= since:
+                continue
+            head = first_lines(p)
+            if any(h.startswith(STUB_MARKERS) for h in head):
+                continue
+            dst = os.path.join(stage, p)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if head[0] == ASM_MARKER:
+                with open(p) as f:
+                    f.readline()
+                    body = f.read()
+                with open(dst + ".nxs", "w") as f:
+                    f.write(body)
+                asm.append(p)
+            else:
+                shutil.copy2(p, dst)
+                other.append(p)
+    runtime_sources(os.path.join(stage, STATE, "rt"))
+    with open(os.path.join(stage, STATE, "cc"), "w") as f:
+        f.write(GUEST_CC.replace("@DIR@", gdir))
+    with open(os.path.join(stage, STATE, "asm.list"), "w") as f:
+        for p in asm:
+            f.write(f"{p} {p}.nxs\n")
+        for rt in sorted(os.listdir(os.path.join(stage, STATE, "rt"))):
+            q = f"{STATE}/rt/{rt}"
+            f.write(f"{q[:-2]}.o {q}\n")
+    print(f"nxcross: ship {len(asm)} objects, {len(other)} other files")
+    tar = os.path.abspath(os.path.join(STATE, "ship.tar"))
+    if os.path.exists(tar):
+        os.remove(tar)
+    subprocess.run(["tar", "--format", "ustar", "-cf", tar, "-C", stage, "."], check=True,
+                   env=dict(os.environ, COPYFILE_DISABLE="1"))
+    out = guest("put", tar, f"{gdir}/.nxcross-ship.tar")
+    if '"bytes"' not in out:
+        die(f"guest put failed:\n{out}")
+    mk = " ".join(f"'{a}'" for a in args)
+    script = f"""cd {gdir} || exit 1
+rm -rf .nxcross/rt
+tar xf .nxcross-ship.tar && rm -f .nxcross-ship.tar || {{ echo NXCROSS-TARFAIL; exit 1; }}
+chmod +x .nxcross/cc
+while read o s; do
+  as -arch i386 -o $o $s || echo NXCROSS-ASFAIL $s
+  rm -f $s
+done < .nxcross/asm.list
+echo NXCROSS-ASSEMBLED `wc -l < .nxcross/asm.list`
+gnumake CC={gdir}/.nxcross/cc {mk} > .nxcross/make.log 2>&1
+echo NXCROSS-MAKE-STATUS $?
+tail -40 .nxcross/make.log
+echo {END}"""
+    t0 = time.time()
+    out = guest(script)
+    print(out.rstrip())
+    print(f"nxcross: guest step {time.time() - t0:.0f} s")
+    if END not in out or "NXCROSS-ASFAIL" in out or "NXCROSS-TARFAIL" in out \
+            or "NXCROSS-MAKE-STATUS 0" not in out:
+        die(f"guest step failed; the full log is {gdir}/.nxcross/make.log")
+    os.utime(stamp, (started, started))
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in ("pull", "make", "ship"):
+        die("usage: nxcross pull GUESTDIR [MACDIR] | make [ARGS] | ship [ARGS]")
+    {"pull": cmd_pull, "make": cmd_make, "ship": cmd_ship}[sys.argv[1]](sys.argv[2:])
+
+
+if __name__ == "__main__":
+    main()
