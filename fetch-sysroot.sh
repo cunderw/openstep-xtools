@@ -26,6 +26,6 @@ grep -rlE '^\s*#\s*(include|import)\s+ARCH_INCLUDE' . | xargs perl -pi -e \
   's/^(\s*#\s*(?:include|import))\s+ARCH_INCLUDE\(\s*([^,]*?)\s*,\s*([^)]*?)\s*\)/$1 <$2i386\/$3>/'
 
 # 3. Symbol lists, to check which C library functions the guest has.
-"$guest" 'nm -g /NextLibrary/Frameworks/System.framework/System > /tmp/sys.nm 2>&1; nm -g /usr/lib/libm.a > /tmp/libm.nm 2>&1; nm /lib/libcc.a > /tmp/libcc.nm 2>&1'
+"$guest" 'nm -g /NextLibrary/Frameworks/System.framework/System > /tmp/sys.nm 2>&1; nm -g /usr/lib/libm.a > /tmp/libm.nm 2>&1; nm /lib/libcc.a > /tmp/libcc.nm 2>&1; true'
 for f in sys libm libcc; do "$guest" get /tmp/$f.nm "$out/$f.nm" >/dev/null; done
 echo "sysroot ready in $out"
