@@ -14,6 +14,8 @@ This toolchain uses clang for compilation and the guest's assembler and linker.
 | [openstep-xtools](https://github.com/cunderw/openstep-xtools) | This repository. |
 | [openstep-claude](https://github.com/cunderw/openstep-claude) | Claude Code on OPENSTEP. It uses this toolchain. |
 | [openstep-dotfiles](https://github.com/cunderw/openstep-dotfiles) | bash setup and a cron job runner for the guest. |
+| [openstep-clipsync](https://github.com/cunderw/openstep-clipsync) | Clipboard sync between the Mac and the guest. |
+| [openstep-dev](https://github.com/cunderw/openstep-dev) | The umbrella repository. It contains all the parts as submodules. |
 
 ## Requirements
 
