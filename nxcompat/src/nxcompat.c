@@ -18,6 +18,7 @@
 #include <sys/ioctl.h>
 #include <sys/termios.h>
 #include <sys/resource.h>
+#include <dirent.h>
 
 #undef snprintf
 #undef vsnprintf
@@ -331,3 +332,32 @@ void _Exit(int c) { _exit(c); }
 int feclearexcept(int e) { (void)e; return 0; }
 int fetestexcept(int e) { (void)e; return 0; }
 long double sqrtl(long double x) { return __builtin_sqrtl(x); }
+
+/* ---- readdir: struct direct (what libc returns) to struct dirent (what the headers say) ---- */
+
+#undef readdir
+struct nx_direct {                /* 4.3BSD layout from <sys/dir.h> */
+    unsigned long d_fileno;
+    unsigned short d_reclen;
+    unsigned short d_namlen;
+    char d_name[256];
+};
+
+struct dirent *nx_readdir(DIR *dirp)
+{
+    static struct dirent out;
+    const struct nx_direct *d = (const struct nx_direct *)readdir(dirp);
+    size_t n;
+    if (!d)
+        return NULL;
+    n = d->d_namlen;
+    if (n > sizeof out.d_name - 1)
+        n = sizeof out.d_name - 1;
+    out.d_off = 0;
+    out.d_fileno = d->d_fileno;
+    out.d_reclen = d->d_reclen;
+    out.d_namlen = (unsigned short)n;
+    memcpy(out.d_name, d->d_name, n);
+    out.d_name[n] = 0;
+    return &out;
+}

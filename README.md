@@ -203,6 +203,9 @@ It checks `long double` (12 bytes), a struct with a `long double` member, `wchar
 - musl compiles with `-ffp-eval-method=source`. OPENSTEP runs the x87 FPU at 53-bit precision.
   musl's i386 default (80-bit evaluation) made `floor`, `ceil` and `sin` return wrong values.
 - The old assembler cannot assemble `cmov`. Keep `-march=pentium`.
+- `readdir`: the headers declare `struct dirent` with `d_off` first (the name at offset 12). The System framework's
+  `readdir()` returns the 4.3BSD `struct direct` (the name at offset 8), so every name came back 4 bytes late.
+  `nxcompat/include/dirent.h` sends `readdir` to `nx_readdir()` in `nxcompat.c`, which converts the entry.
 - `nxcompat/src/nxrt.c` holds `__bzero` and `memset_pattern16`. clang calls them on Darwin targets. `mkcompat` builds it with nxcompat.
 - Tests: `python3 tests/test_nxfix.py` and `python3 tests/test_nxcc_driver.py` (the second one needs the sysroot).
 
