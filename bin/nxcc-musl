@@ -1,0 +1,6 @@
+#!/bin/sh
+# nxcc-musl: compile musl libm sources for OPENSTEP with musl's own headers.
+# NXMUSL: musl 1.2.5 source tree made by fetch-musl.sh (default: <repo>/third_party/musl-1.2.5).
+M="${NXMUSL:-$(cd "$(dirname "$0")/.." && pwd)/third_party/musl-1.2.5}"
+exec "$(dirname "$0")/nxcc" -I"$M/arch/i386" -I"$M/arch/generic" -I"$M/obj/src/internal" -I"$M/src/include" \
+  -I"$M/src/internal" -I"$M/obj/include" -I"$M/include" -D_XOPEN_SOURCE=700 -fno-builtin -ffp-contract=off -ffp-eval-method=source "$@"

@@ -1,0 +1,6 @@
+# Generated or fetched; never commit.
+/build/
+/sysroot/
+/third_party/musl-*/
+/third_party/musl-*.tar.gz
+.DS_Store

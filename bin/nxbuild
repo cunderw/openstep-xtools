@@ -1,0 +1,53 @@
+#!/bin/sh
+# nxbuild NAME [CFLAGS...] -- SRC.c|SRC.s ...
+# Cross-compiles each C file to OPENSTEP assembly on the Mac (nxcc + nxfix), copies the
+# assembly to the guest, and assembles and links it there into $NXGUEST_DIR/NAME/NAME.
+# Converted assembly is cached in $NXBUILD_DIR/cache by source path, flags and source mtime.
+# Set NXJOBS for parallel compiles (default 8).
+# NXGUEST: the guest control script (default: <repo>/../guest, else <repo>/../openstep-qemu-env/guest).
+# NXBUILD_DIR: build output on the Mac (default: <repo>/build).
+# NXGUEST_DIR: build directory in the guest (default: /me/build).
+set -e
+here="$(cd "$(dirname "$0")" && pwd)"
+top="$(cd "$here/.." && pwd)"
+guest="${NXGUEST:-$top/../guest}"
+[ -n "$NXGUEST" ] || [ -x "$guest" ] || guest="$top/../openstep-qemu-env/guest"
+build="${NXBUILD_DIR:-$top/build}"
+gdir="${NXGUEST_DIR:-/me/build}"
+name="$1"; shift
+cflags=""
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do cflags="$cflags $1"; shift; done
+[ "$1" = "--" ] && shift
+out="$build/$name"; cache="$build/cache"
+mkdir -p "$out/s" "$cache"
+rm -f "$out/s"/*.s
+tool_stamp="$(stat -f %m "$here/nxfix.py" "$here/nxcc" | tr '\n' '-')"
+compile_one() {
+  src="$1"
+  key="$(printf '%s|%s|%s|%s' "$src" "$cflags" "$(stat -f %m "$src")" "$tool_stamp" | shasum | cut -c1-16)"
+  base="$(basename "$src" .c)"
+  dst="$out/s/$(printf '%s' "$src" | shasum | cut -c1-6)_$base.s"
+  if [ ! -f "$cache/$key.s" ]; then
+    "$here/nxcc" $cflags -S "$src" -o "$cache/$key.clang.s"
+    python3 "$here/nxfix.py" "$cache/$key.clang.s" "$cache/$key.s.tmp"
+    rm "$cache/$key.clang.s"; mv "$cache/$key.s.tmp" "$cache/$key.s"
+  fi
+  cp "$cache/$key.s" "$dst"
+}
+jobs=0
+for src in "$@"; do
+  case "$src" in *.s) cp "$src" "$out/s/"; continue ;; esac
+  compile_one "$src" &
+  jobs=$((jobs + 1))
+  if [ "$jobs" -ge "${NXJOBS:-8}" ]; then wait; jobs=0; fi
+done
+wait
+( cd "$out/s" && COPYFILE_DISABLE=1 tar --format ustar -cf "$out/$name-s.tar" *.s )
+"$guest" put "$out/$name-s.tar" "$gdir/$name-s.tar" >/dev/null
+GUEST_TIMEOUT="${GUEST_TIMEOUT:-1800}" "$guest" "
+  cd $gdir || exit 1
+  rm -rf $name && mkdir $name && cd $name && tar xf ../$name-s.tar || exit 1
+  for f in *.s; do as -arch i386 -o \`basename \$f .s\`.o \$f || { echo ASFAIL \$f; exit 1; }; done
+  cc -o $name *.o ${NXLIBS--lm} 2>&1 | head -${NXLINKLINES:-80}
+  ls -la $name 2>/dev/null
+"

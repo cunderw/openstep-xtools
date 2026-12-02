@@ -1,0 +1,23 @@
+#!/bin/sh
+# mkcompat: build nxcompat (C library additions + musl libm subset) into $NXBUILD_DIR/nxcompat/*.s
+# NXBUILD_DIR: build output (default: <repo>/build). NXMUSL: musl source tree (default: <repo>/third_party/musl-1.2.5).
+set -e
+here="$(cd "$(dirname "$0")" && pwd)"; top="$(cd "$here/.." && pwd)"
+out="${NXBUILD_DIR:-$top/build}/nxcompat"; M="${NXMUSL:-$top/third_party/musl-1.2.5}/src/math"
+mkdir -p "$out"; rm -f "$out"/*.s
+cc1() { # tool src
+  b="$(basename "$2" .c)"
+  "$here/$1" -O2 -S "$2" -o "$out/$b.clang.s"
+  python3 "$here/nxfix.py" "$out/$b.clang.s" "$out/nxc_$b.s"; rm "$out/$b.clang.s"
+}
+cc1 nxcc-nobuiltin "$top/nxcompat/src/nxcompat.c"
+for f in acos asin atan atan2 ceil cos exp exp_data floor log log_data pow pow_data sin tan \
+  acosh asinh atanh cbrt cosh expm1 hypot log10 log1p log2 log2_data sinh tanh trunc round \
+  scalbn exp2 fma fmin fmax lround llround lrint llrint rint nearbyint remquo nextafter \
+  ilogb fmod frexp ldexp modf fabs \
+  __cos __sin __tan __rem_pio2 __rem_pio2_large __expo2 \
+  __math_divzero __math_invalid __math_oflow __math_uflow __math_xflow __math_check_oflow \
+  __math_check_uflow fabsf floorf ceilf truncf roundf scalbnf __math_invalidf; do
+  [ -f "$M/$f.c" ] && cc1 nxcc-musl "$M/$f.c"
+done
+ls "$out" | wc -l
